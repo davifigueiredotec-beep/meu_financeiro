@@ -1,0 +1,44 @@
+-- Meu Financeiro Web — schema Postgres (Neon). Pode ser executado mais de uma vez.
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, pass_hash TEXT, google_sub TEXT UNIQUE,
+  totp_secret TEXT, totp_enabled INTEGER NOT NULL DEFAULT 0, prefs TEXT NOT NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at BIGINT NOT NULL, remember INTEGER NOT NULL DEFAULT 1, ip TEXT, ua TEXT);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS tokens (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, expires_at BIGINT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS events (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, ip TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, n INTEGER NOT NULL, reset_at BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS categories (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('income','expense')), is_demo INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (user_id, name, kind));
+CREATE TABLE IF NOT EXISTS transactions (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('income','expense')), amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+  category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL, description TEXT, date TEXT NOT NULL,
+  is_demo INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS tx_user_date ON transactions(user_id, date);
+CREATE TABLE IF NOT EXISTS budgets (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE, month TEXT NOT NULL,
+  limit_cents BIGINT NOT NULL CHECK (limit_cents > 0), is_demo INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (user_id, category_id, month));
+CREATE TABLE IF NOT EXISTS goals (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, target_cents BIGINT NOT NULL CHECK (target_cents > 0), current_cents BIGINT NOT NULL DEFAULT 0,
+  deadline TEXT, is_demo INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS investments (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, type TEXT NOT NULL, invested_cents BIGINT NOT NULL CHECK (invested_cents > 0),
+  current_cents BIGINT NOT NULL DEFAULT 0, date TEXT, is_demo INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS piggybanks (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, balance_cents BIGINT NOT NULL DEFAULT 0, cdi_percent DOUBLE PRECISION NOT NULL DEFAULT 100,
+  monthly_deposit_cents BIGINT NOT NULL DEFAULT 0, is_demo INTEGER NOT NULL DEFAULT 0);
