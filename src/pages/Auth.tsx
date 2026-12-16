@@ -36,9 +36,10 @@ const FormError = ({ msg }: { msg: string }) => (msg ? <div className="notice da
 
 export function Login() {
   const { setUser, expired } = useSession();
+  const hq = new URLSearchParams(location.hash.split('?')[1] ?? '');
   const saved = (() => { try { return localStorage.getItem('mf:email') ?? ''; } catch { return ''; } })();
   const [email, setEmail] = useState(saved), [password, setPassword] = useState(''), [busy, setBusy] = useState(false), [keep, setKeep] = useState(true);
-  const [errs, setErrs] = useState<Record<string, string>>({}), [formErr, setFormErr] = useState(''), [challenge, setChallenge] = useState('');
+  const [errs, setErrs] = useState<Record<string, string>>({}), [formErr, setFormErr] = useState(hq.get('erro') === 'apple_email' ? 'A Apple não informou seu e-mail. Use outra forma de entrar.' : hq.get('erro') ? 'Não foi possível entrar com a Apple. Tente novamente.' : ''), [challenge, setChallenge] = useState(hq.get('challenge') ?? '');
   const done = (r: LoginResult, mail?: string) => {
     if (mail) { try { localStorage.setItem('mf:email', mail.trim().toLowerCase()); } catch { /* ignora */ } }
     if (r.needs_2fa) setChallenge(r.challenge!); else { setUser(r.user!); go('/'); }
