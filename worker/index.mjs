@@ -459,4 +459,36 @@ export function createApp({ db, env = {}, fetchImpl = globalThis.fetch }) {
         const txt = await req.text();
         if (txt.length > 6 * 1024 * 1024) throw new HttpError(413, 'Arquivo grande demais (limite de 6 MB).');
         if (txt && (req.headers.get('content-type') || '').includes('application/x-www-form-urlencoded')) ctx.body = Object.fromEntries(new URLSearchParams(txt));
-        else if (txt) { try { ctx.body = JSON.parse(txt); } catch { throw new HttpError(400, 'JSON
+        else if (txt) { try { ctx.body = JSON.parse(txt); } catch { throw new HttpError(400, 'JSON inválido.'); } }
+      }
+      if (match.r.auth) {
+        const sid = /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.get('cookie') || '')?.[1];
+        const row = sid && await db.get(`SELECT s.id session_id, s.expires_at, s.last_seen, s.remember, u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?`, await sha256(sid));
+        if (!row || row.expires_at < Date.now()) { if (row) await db.run(`DELETE FROM sessions WHERE id=?`, row.session_id); throw new HttpError(401, 'Sua sessão expirou. Entre novamente.'); }
+        ctx.session = { id: row.session_id, remember: row.remember }; ctx.user = row;
+        if (Date.now() - new Date(row.last_seen).getTime() > 3600e3) { // renovação deslizante: quem usa o app não precisa logar de novo
+          const ttl = row.remember ? SESSION_MS : DAY_MS;
+          await db.run(`UPDATE sessions SET last_seen=now(), expires_at=? WHERE id=?`, Date.now() + ttl, row.session_id);
+          if (row.remember) ctx.cookie = cookie(ctx, sid, ttl / 1000);
+        }
+      }
+      const out = await match.r.handler(ctx), ck = [ctx.cookie, ctx.cookie2];
+      if (out && out.__redirect) return send(302, null, { location: out.__redirect }, ck);
+      if (out && out.__file !== undefined) return send(200, out.__file, { 'content-type': out.type, 'content-disposition': `attachment; filename="${out.name}"` }, ck);
+      return json(ctx.status, out, ck);
+    } catch (e) {
+      if (e instanceof HttpError) return json(e.status, { error: { message: e.message, fields: e.fields } });
+      console.error('[erro interno]', e);
+      return json(500, { error: { message: 'Erro interno. Tente novamente.' } });
+    }
+  };
+}
+
+let app;
+export default {
+  fetch(req, env) {
+    if (!env.DATABASE_URL) return new Response(JSON.stringify({ error: { message: 'DATABASE_URL não configurada.' } }), { status: 500, headers: { 'content-type': 'application/json' } });
+    app ??= createApp({ db: neonDb(env.DATABASE_URL), env });
+    return app(req);
+  },
+};
