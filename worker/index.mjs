@@ -1,6 +1,6 @@
 import { neonDb, isUnique, allow } from './db.mjs';
 import { HttpError, RESOURCES, validate } from './resources.mjs';
-import { hashPassword, verifyPassword, dummyHash, passwordProblem, token, sha256, newTotpSecret, verifyTotp } from './security.mjs';
+import { hashPassword, verifyPassword, dummyHash, passwordProblem, token, sha256, newTotpSecret, verifyTotp, verifyJwtRS256 } from './security.mjs';
 import { dashboard, report, currentMonth } from './metrics.mjs';
 import { seedCategories, loadDemo, removeDemo } from './demo.mjs';
 import { toCsv, parseCsv, parseMoneyToCents, parseDateFlexible } from './csv.mjs';
@@ -47,7 +47,7 @@ export function createApp({ db, env = {}, fetchImpl = globalThis.fetch }) {
     return { user: publicUser(u) };
   }
 
-  route('GET', '/api/config', () => ({ google_client_id: env.GOOGLE_CLIENT_ID || null }), { auth: false });
+  route('GET', '/api/config', () => ({ google_client_id: env.GOOGLE_CLIENT_ID || null, apple: !!env.APPLE_CLIENT_ID }), { auth: false });
 
   /* ---------- autenticação ---------- */
   route('POST', '/api/auth/register', async (ctx) => {
@@ -100,6 +100,39 @@ export function createApp({ db, env = {}, fetchImpl = globalThis.fetch }) {
       u.google_sub = g.sub;
     }
     return finishLogin(ctx, u, true);
+  }, { auth: false });
+
+
+  /* ---------- Entrar com a Apple (fluxo por redirecionamento) ---------- */
+  const appBase = (ctx) => env.APP_URL || ctx.url.origin;
+  route('GET', '/api/auth/apple/start', (ctx) => {
+    if (!env.APPLE_CLIENT_ID) throw new HttpError(503, 'Login com a Apple ainda não está configurado.');
+    const nonce = token(16);
+    const q = new URLSearchParams({ client_id: env.APPLE_CLIENT_ID, redirect_uri: `${appBase(ctx)}/api/auth/apple/callback`, response_type: 'code id_token', response_mode: 'form_post', scope: 'name email', state: nonce, nonce });
+    ctx.cookie = `apple_n=${nonce}; HttpOnly; Secure; SameSite=None; Path=/api/auth/apple; Max-Age=600`;
+    return { __redirect: `https://appleid.apple.com/auth/authorize?${q}` };
+  }, { auth: false });
+
+  route('POST', '/api/auth/apple/callback', async (ctx) => {
+    const b = ctx.body, home = appBase(ctx), fail = (c = 'apple') => ({ __redirect: `${home}/#/entrar?erro=${c}` });
+    const n = /(?:^|;\s*)apple_n=([^;]+)/.exec(ctx.req.headers.get('cookie') || '')?.[1];
+    ctx.cookie2 = 'apple_n=; HttpOnly; Secure; SameSite=None; Path=/api/auth/apple; Max-Age=0';
+    if (!env.APPLE_CLIENT_ID || b.error || !n || b.state !== n || !b.id_token) return fail();
+    if (!(await allow(db, `apple:${ctx.ip}`, 30, 15 * 60e3))) return fail();
+    let p; try { p = await verifyJwtRS256(String(b.id_token), 'https://appleid.apple.com/auth/keys', fetchImpl); } catch { return fail(); }
+    if (p.iss !== 'https://appleid.apple.com' || p.aud !== env.APPLE_CLIENT_ID || p.nonce !== n || Number(p.exp) * 1000 < Date.now() || !p.sub) return fail();
+    const verified = p.email_verified === true || p.email_verified === 'true', email = p.email ? String(p.email).toLowerCase() : '';
+    let u = await db.get(`SELECT * FROM users WHERE apple_sub=?`, p.sub);
+    if (!u && email && verified) u = await db.get(`SELECT * FROM users WHERE email=?`, email);
+    if (!u) {
+      if (!email) return fail('apple_email');
+      let name = email.split('@')[0];
+      try { const w = JSON.parse(b.user || '{}').name; if (w) name = [w.firstName, w.lastName].filter(Boolean).join(' ') || name; } catch { /* nome só vem no 1º acesso */ }
+      u = await db.get(`INSERT INTO users (email,name,apple_sub) VALUES (?,?,?) RETURNING *`, email, name.slice(0, 80), p.sub);
+      await seedCategories(db, u.id);
+    } else if (!u.apple_sub) { await db.run(`UPDATE users SET apple_sub=? WHERE id=?`, p.sub, u.id); }
+    const r = await finishLogin(ctx, u, true);
+    return { __redirect: r.needs_2fa ? `${home}/#/entrar?challenge=${r.challenge}` : `${home}/` };
   }, { auth: false });
 
   route('POST', '/api/auth/login/2fa', async (ctx) => {
@@ -409,11 +442,11 @@ export function createApp({ db, env = {}, fetchImpl = globalThis.fetch }) {
   return async function handle(req) {
     const url = new URL(req.url);
     const base = { 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
-    const send = (status, body, headers = {}, cookie) => { const h = new Headers({ ...base, ...headers }); if (cookie) h.append('set-cookie', cookie); return new Response(body, { status, headers: h }); };
+    const send = (status, body, headers = {}, cookie) => { const h = new Headers({ ...base, ...headers }); for (const c of [].concat(cookie ?? [])) if (c) h.append('set-cookie', c); return new Response(body, { status, headers: h }); };
     const json = (status, obj, cookie) => send(status, JSON.stringify(obj), { 'content-type': 'application/json; charset=utf-8' }, cookie);
     try {
       const method = req.method;
-      if (!['GET', 'HEAD'].includes(method)) {
+      if (!['GET', 'HEAD'].includes(method) && url.pathname !== '/api/auth/apple/callback') {
         const origin = req.headers.get('origin');
         if (req.headers.get('x-requested-with') !== 'fetch' || (origin && new URL(origin).host !== url.host && !(env.ALLOWED_ORIGIN && origin === env.ALLOWED_ORIGIN) && !/^http:\/\/(localhost|127\.0\.0\.1):5173$/.test(origin)))
           throw new HttpError(403, 'Requisição bloqueada por segurança.');
@@ -425,35 +458,5 @@ export function createApp({ db, env = {}, fetchImpl = globalThis.fetch }) {
       if (method !== 'GET') {
         const txt = await req.text();
         if (txt.length > 6 * 1024 * 1024) throw new HttpError(413, 'Arquivo grande demais (limite de 6 MB).');
-        if (txt) { try { ctx.body = JSON.parse(txt); } catch { throw new HttpError(400, 'JSON inválido.'); } }
-      }
-      if (match.r.auth) {
-        const sid = /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.get('cookie') || '')?.[1];
-        const row = sid && await db.get(`SELECT s.id session_id, s.expires_at, s.last_seen, s.remember, u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?`, await sha256(sid));
-        if (!row || row.expires_at < Date.now()) { if (row) await db.run(`DELETE FROM sessions WHERE id=?`, row.session_id); throw new HttpError(401, 'Sua sessão expirou. Entre novamente.'); }
-        ctx.session = { id: row.session_id, remember: row.remember }; ctx.user = row;
-        if (Date.now() - new Date(row.last_seen).getTime() > 3600e3) { // renovação deslizante: quem usa o app não precisa logar de novo
-          const ttl = row.remember ? SESSION_MS : DAY_MS;
-          await db.run(`UPDATE sessions SET last_seen=now(), expires_at=? WHERE id=?`, Date.now() + ttl, row.session_id);
-          if (row.remember) ctx.cookie = cookie(ctx, sid, ttl / 1000);
-        }
-      }
-      const out = await match.r.handler(ctx);
-      if (out && out.__file !== undefined) return send(200, out.__file, { 'content-type': out.type, 'content-disposition': `attachment; filename="${out.name}"` }, ctx.cookie);
-      return json(ctx.status, out, ctx.cookie);
-    } catch (e) {
-      if (e instanceof HttpError) return json(e.status, { error: { message: e.message, fields: e.fields } });
-      console.error('[erro interno]', e);
-      return json(500, { error: { message: 'Erro interno. Tente novamente.' } });
-    }
-  };
-}
-
-let app;
-export default {
-  fetch(req, env) {
-    if (!env.DATABASE_URL) return new Response(JSON.stringify({ error: { message: 'DATABASE_URL não configurada.' } }), { status: 500, headers: { 'content-type': 'application/json' } });
-    app ??= createApp({ db: neonDb(env.DATABASE_URL), env });
-    return app(req);
-  },
-};
+        if (txt && (req.headers.get('content-type') || '').includes('application/x-www-form-urlencoded')) ctx.body = Object.fromEntries(new URLSearchParams(txt));
+        else if (txt) { try { ctx.body = JSON.parse(txt); } catch { throw new HttpError(400, 'JSON
