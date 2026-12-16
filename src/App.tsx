@@ -21,6 +21,12 @@ const NAV: { path: string; label: string; icon: IconName; el: () => JSX.Element 
   { path: '/dados', label: 'Dados', icon: 'data', el: Data }, { path: '/assistente', label: 'Assistente', icon: 'chat', el: Assistant },
   { path: '/configuracoes', label: 'Configurações', icon: 'settings', el: Settings },
 ];
+const GROUPS: { title?: string; paths: string[] }[] = [
+  { paths: ['/', '/movimentacoes'] },
+  { title: 'Planejamento', paths: ['/orcamentos', '/metas', '/investimentos', '/caixinhas'] },
+  { title: 'Análise', paths: ['/relatorios', '/assistente'] },
+  { title: 'Conta', paths: ['/categorias', '/dados', '/configuracoes'] },
+];
 const PUBLIC = ['/entrar', '/cadastro', '/recuperar', '/redefinir'];
 
 function NotFound() {
@@ -49,7 +55,7 @@ function Shell() {
       <div className="topbar"><a className="brand" href="#/"><Icon name="shield" />Meu Financeiro</a><IconButton icon={open ? 'x' : 'menu'} label={open ? 'Fechar menu' : 'Abrir menu'} aria-expanded={open} aria-controls="menu" onClick={() => setOpen(!open)} /></div>
       <aside className={`side ${open ? 'open' : ''}`} id="menu">
         <a className="brand" href="#/"><Icon name="shield" />Meu Financeiro</a>
-        <nav className="nav" aria-label="Principal">{NAV.map((n) => <a key={n.path} href={'#' + n.path} aria-current={found && n.path === cur.path ? 'page' : undefined}><Icon name={n.icon} />{n.label}</a>)}</nav>
+        <nav className="nav" aria-label="Principal">{GROUPS.map((g) => <div className="nav-group" key={g.title ?? 'main'}>{g.title && <p className="nav-title">{g.title}</p>}{g.paths.map((p) => NAV.find((n) => n.path === p)!).map((n) => <a key={n.path} href={'#' + n.path} aria-current={found && n.path === cur.path ? 'page' : undefined}><Icon name={n.icon} />{n.label}</a>)}</div>)}</nav>
         <div className="side-foot"><p className="xs">{user.name}<br />{user.email}</p><Button icon="logout" onClick={logout}>Sair</Button></div>
       </aside>
       <main className="main" id="main" tabIndex={-1}><Page /></main>
